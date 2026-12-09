@@ -79,6 +79,50 @@ Models with no reasoning metadata, or whose only level is `off`, are left
 unchanged. For a model whose top level is `high` rather than `max`, the highest
 advertised level is what gets selected.
 
+## CoT guards
+
+`max` makes a model think longer, and on long agent sessions that exposed three
+compounding failures: reasoning that repeats one short sentence for thousands of
+characters but still returns a valid tool call (so the loop is persisted and
+replayed), reasoning-only turns that end in `stop` and become durable
+pure-thinking rounds, and retries that resend the identical context after an
+empty step. The plugin now guards all three from the one plugin-reachable point:
+the `stream` handle returned by `prepareCall`.
+
+1. **Outlet** — an attempt whose finish is `stop` but which produced no
+   non-whitespace text and no tool call is rewritten to a retryable
+   `EMPTY_RESPONSE`. `dsh-llm-retry` already retries that code, the failed
+   attempt stays an `assistant/attempt`, and the next step's history never sees
+   it.
+2. **Stream** — a reasoning block that repeats short lines is folded. The
+   authoritative `block-end` payload is rewritten before `BlockAssembler` stores
+   it, and the pi-ai `thinkingSignature` is rewritten to match (ollama's
+   Responses route keeps the thinking text verbatim in `encrypted_content` and
+   `summary[].text`). A content-free attempt that keeps looping past
+   `repetitionAbortChars` is closed and converted to `EMPTY_RESPONSE` instead of
+   burning the rest of the token budget.
+3. **Entrance** — outgoing messages are projected in memory only: reasoning from
+   completed turns is dropped together with its replay state, and a message
+   left with no text and no tool call is omitted. The current turn keeps its
+   reasoning so an in-flight tool loop keeps its protocol. The session log and
+   the Web history are never rewritten, so an already-poisoned session is
+   cleaned on its next request instead of being abandoned.
+
+A rejected attempt leaves a one-shot hint for its retry (keyed by the request's
+message digest): the retry carries one extra transient user message telling the
+model to act instead of re-planning. It is never persisted.
+
+**Provider caveat.** A signature that is cryptographically bound to its thinking
+text (the official DeepSeek Messages adapter) cannot be rewritten, so providers
+listed in `keepReasoningProviders` bypass projection entirely (exact id or
+`id-` prefix: `deepseek`, `deepseek-account`, `deepseek-official`).
+`qoder`/completions and `ollama`/responses were probed with history that omits
+`reasoning_content` and accept it, which is why completed-turn stripping is on
+by default.
+
+The guards never touch the effort seams: the header and the provider request
+still carry the highest level, including on a retry.
+
 A Session resumed from a log whose stored selection predates this plugin still
 carries no effort. The catalog only labels it; the call path is what makes it
 real. DSH 0.2.2 rejects a late effort change in `agent/request` (it fails the
@@ -110,28 +154,45 @@ keeps the selection effort-free instead of reading it back as a pin.
 
 ## Configuration
 
-Both switches default to `true`; override them in the profile patch when
-needed.
+Every switch defaults to on. Override them in the profile patch when needed.
 
 ```yaml
 - id: max-effort
   name: '@local/dsh-max-effort'
   config:
-    catalogDefault: true
-    callDefault: true
+    catalogDefault: true      # advertise the highest effort as the model default
+    callDefault: true         # lift effort-free calls to the highest effort
+    cotGuard: true            # master switch for the CoT guards
+    projectHistory: true      # project outgoing messages in memory
+    stripCompletedReasoning: true  # drop completed-turn reasoning + replay state
+    dropDeadRounds: true      # omit assistant messages with no text and no tool call
+    collapseRepeats: true     # fold repeated short lines inside one reasoning block
+    streamGuard: true         # guard the live chunk stream
+    retryNudge: true          # nudge one retry after this guard rejected an attempt
+    keepReasoningProviders: [deepseek]  # signed thinking that must not be rewritten
+    repetitionAbortChars: 6000  # repeated characters tolerated in a content-free attempt
 ```
 
 `catalogDefault: false` keeps the shipped catalog defaults; `callDefault: false`
-stops lifting effort-free calls. Set both to `false` to park the plugin without
-uninstalling it. The obsolete `requestFallback` key is ignored.
+stops lifting effort-free calls; `cotGuard: false` parks the CoT guards. The
+obsolete `requestFallback` key is ignored.
+
+Tuning that rarely needs touching: `repeatWindowChars` (default 4000),
+`repeatKeep` (default 4 copies survive), `repeatMaxLineChars` (120),
+`repetitionMinChars` (400), `retryNudgeText`, `retryNudgeTtlMs`.
 
 ## Test
 
 ```sh
-node test/highest-effort.mjs
+npm test
 ```
 
-No dependencies; plain Node ESM.
+No dependencies; plain Node ESM. `test/highest-effort.mjs` covers the effort
+seams, `test/cot-guard.mjs` covers folding, signature synchronization, history
+projection, dead-round removal, the stream guard and the retry nudge.
+
+Diagnostics go to `/tmp/max-effort-debug.log` (`cot project`, `cot dispatch`,
+`cot empty-response`, `cot repetition-abort`, `cot nudge`, `cot guard-error`).
 
 ## Uninstall
 

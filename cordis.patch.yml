@@ -4,3 +4,6 @@
       config:
         catalogDefault: true
         callDefault: true
+        # CoT guards: dead-round -> EMPTY_RESPONSE, reasoning-loop folding and
+        # in-memory history projection (see README "CoT guards").
+        cotGuard: true
