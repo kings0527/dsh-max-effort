@@ -61,7 +61,7 @@ import { appendFileSync } from 'node:fs'
 import { DEFAULTS, guardStream, projectMessages, requestDigest } from './lib/cot.js'
 
 const DEBUG_LOG = '/tmp/max-effort-debug.log'
-let debugBudget = 400
+let debugBudget = 2000
 function debug(line) {
   if (debugBudget-- <= 0) return
   try { appendFileSync(DEBUG_LOG, `${new Date().toISOString()} ${line}\n`) } catch {}
@@ -273,10 +273,10 @@ export function apply(ctx, config = {}) {
           }
         }
         if (stats.reasoningStripped > 0 || stats.reasoningCleaned > 0 || stats.deadRoundsDropped > 0) {
-          debug(`cot project provider=${request.provider} model=${request.model} stripped=${stats.reasoningStripped} cleaned=${stats.reasoningCleaned} dead=${stats.deadRoundsDropped} saved=${stats.charsSaved} droppedSignatures=${stats.signaturesDropped}`)
+          debug(`cot project session=${request.sessionId ?? '-'} provider=${request.provider} model=${request.model} stripped=${stats.reasoningStripped} cleaned=${stats.reasoningCleaned} dead=${stats.deadRoundsDropped} saved=${stats.charsSaved} droppedSignatures=${stats.signaturesDropped}`)
         }
         if (messages !== request.messages) next = { ...request, messages }
-        debug(`cot dispatch provider=${request.provider} model=${request.model} messages=${request.messages?.length ?? 0} projected=${messages?.length ?? 0}`)
+        debug(`cot dispatch session=${request.sessionId ?? '-'} provider=${request.provider} model=${request.model} messages=${request.messages?.length ?? 0} projected=${messages?.length ?? 0}`)
       }
       const chunks = stream(next)
       if (!options.streamGuard) return chunks
@@ -285,9 +285,9 @@ export function apply(ctx, config = {}) {
         ...options,
         onTriggered: (kind, detail) => {
           rememberNudge(key)
-          debug(`cot ${kind} provider=${request.provider} model=${request.model} ${JSON.stringify(detail)}`)
+          debug(`cot ${kind} session=${request.sessionId ?? '-'} provider=${request.provider} model=${request.model} ${JSON.stringify(detail)}`)
         },
-        onGuardError: (error) => debug(`cot guard-error provider=${request.provider} model=${request.model} ${String(error?.message ?? error)}`),
+        onGuardError: (error) => debug(`cot guard-error session=${request.sessionId ?? '-'} provider=${request.provider} model=${request.model} ${String(error?.message ?? error)}`),
       })
     }
     const patchedPrepareCall = async function prepareCallWithHighestEffort(callConfig, signal, configure) {
